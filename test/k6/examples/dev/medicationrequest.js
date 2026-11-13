@@ -14,6 +14,10 @@
 // limitations under the License.
 //-------------------------------------------------------------------------
 
+export default function () {
+  // test logic
+}
+
 export const examples = [
     {
         name: "TRX_X0_REQUEST - 125",

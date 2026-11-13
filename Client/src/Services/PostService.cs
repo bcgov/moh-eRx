@@ -81,7 +81,7 @@ namespace PharmaNet.Client.Services
             return string.Empty;
         }
 
-        public FHIRMessageFormat FormatMessage(string payload) {
+        private FHIRMessageFormat FormatMessage(string payload) {
             UTF8Encoding utf8 = new UTF8Encoding();
 
             // Encode the payload in base64 as per HL7-v2 specifications

@@ -1,6 +1,7 @@
 services:
   k6:
-    image: grafana/k6:latest
+    image: docker.io/grafana/k6:latest
+    # command: run /scripts/examples/dev/medicationrequest.js
     command: run /common.js
     volumes:
       - "./common.js:/common.js"
