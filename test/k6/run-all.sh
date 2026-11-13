@@ -50,32 +50,45 @@ services=('claim' 'consent' 'location' 'medication' 'medicationdispense' 'medica
 # Points to test/k6
 BASEDIR=$(dirname $0)
 
+trace() {
+  printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"
+}
+
+trace "Preparing output for environment ${env}"
 mkdir --parents ${BASEDIR}/output/${env}
 rm --force ${BASEDIR}/output/${env}/*
 
 # Create an empty file for the full test summary
 touch ${BASEDIR}/output/${env}/summary.txt
 
-# Set environment variables for docker compose stacks
+# Set environment variables for podman-compose stacks
 export ERX_ENV=${env} ERX_CLIENT=${client} ERX_CLIENT_SECRET=${secret} ERX_VUS=${vus} ERX_ITERATIONS=${iterations} ERX_ITERATION_LENGTH=${iterationLength} ERX_MAX_DURATION=${maxDuration}
 
+trace "Starting tests for ${#services[@]} services; output directory: ${BASEDIR}/output/${env}"
 for service in "${services[@]}"; do
   # Compose up the test container in the background - this will run all nine containers concurrently
   # Runs the container from test/k6/api/docker-componse.yml
-  ERX_SERVICE=${service} docker compose --project-name ${service} --file ${BASEDIR}/docker-compose.yml up --detach
+  trace "Starting ${service} test container"
+  ERX_SERVICE=${service} podman-compose --project-name ${service} --file ${BASEDIR}/docker-compose.yml up --detach
+  trace "Startup command finished for ${service}"
 done
 
 for service in "${services[@]}"; do
-  echo Logging ${service} to ${BASEDIR}/output/${env}/${service}.txt
+  trace "Capturing ${service} logs to ${BASEDIR}/output/${env}/${service}.txt"
 
   # Capture the logs of the container - logs are not read concurrently, but sequentially
-  docker compose --project-name ${service} logs --follow > ${BASEDIR}/output/${env}/${service}.txt
+  podman-compose --project-name ${service} logs --follow > ${BASEDIR}/output/${env}/${service}.txt
+  trace "Log capture finished for ${service}; removing its stack"
 
   # Delete the compose stack after the logs are finished
-  docker compose --project-name ${service} rm --force
+  # podman-compose --project-name ${service} rm --force
+  podman-compose --project-name ${service} down -v
 
   # Append the container test summary to the overall test summary
+  trace "Appending ${service} results to the test summary"
   echo "==> ${BASEDIR}/output/${env}/${service}.txt <==" >> ${BASEDIR}/output/${env}/summary.txt
   sed --silent '/^.\{44\}:/p' ${BASEDIR}/output/${env}/${service}.txt >> ${BASEDIR}/output/${env}/summary.txt
   echo >> ${BASEDIR}/output/${env}/summary.txt
 done
+
+trace "All tests finished; summary: ${BASEDIR}/output/${env}/summary.txt"
