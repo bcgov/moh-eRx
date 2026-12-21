@@ -7,14 +7,6 @@ on:
       - 'Services/MedicationService/**'
       - 'Services/Common/**'
       - 'Services/HL7-dotnetcore/**'
-  pull_request:
-    branches:
-      - "main"
-    paths:
-      - 'Services/MedicationService/**'
-      - 'Services/Common/**'
-      - 'Services/HL7-dotnetcore/**'
-
   workflow_dispatch:
 
 env:
