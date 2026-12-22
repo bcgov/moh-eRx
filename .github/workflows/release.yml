@@ -52,18 +52,19 @@ jobs:
     steps:
       # Set up the OpenShift CLI tools required. Note, these used to be included with earlier runner images but that is no longer guaranteed so they must be installed.
       - name: Install CLI tools from OpenShift Mirror
-        uses: redhat-actions/openshift-tools-installer@bf1d8fd8fa963cff1d33688473e51f948748991e # v3.3
+        uses: redhat-actions/openshift-tools-installer@v1
         with:
           source: "mirror"
+          kam: "latest"
           oc: "4"
       
       - name: OpenShift Gold Login
         if: inputs.service == 'all' || inputs.service == matrix.service
-        uses: redhat-actions/oc-login@ad12965c3baefb67c5cbfbba663880e007acd965 # v2.0.2
+        uses: redhat-actions/oc-login@v1.3
         with:
           openshift_server_url: ${{ secrets.GOLD_URI }}
           openshift_token: ${{ secrets.GOLD_TOKEN }}
-          namespace: ${{ secrets.GOLD_TOOLS_NAMESPACE }}
+          namespace: ${{ secrets.GOLD_TOOLS_NAMSPACE }}
 
       - name: Tag and Push ${{ matrix.service }} to Production in Gold
         if: inputs.service == 'all' || inputs.service == matrix.service
@@ -76,11 +77,11 @@ jobs:
 
       - name: OpenShift Gold DR Login
         if: inputs.service == 'all' || inputs.service == matrix.service
-        uses: redhat-actions/oc-login@ad12965c3baefb67c5cbfbba663880e007acd965 # v2.0.2
+        uses: redhat-actions/oc-login@v1.3
         with:
           openshift_server_url: ${{ secrets.GOLDDR_URI }}
           openshift_token: ${{ secrets.GOLDDR_TOKEN }}
-          namespace: ${{ secrets.GOLDDR_TOOLS_NAMESPACE }}
+          namespace: ${{ secrets.GOLDDR_TOOLS_NAMSPACE }}
 
       - name: Tag and Push ${{ matrix.service }} to Production in Gold DR
         if: inputs.service == 'all' || inputs.service == matrix.service
