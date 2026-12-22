@@ -1,4 +1,4 @@
-name: CI
+name: "CI: Build and Test Services"
 
 # Builds and checks the services changed by a pull request. Nothing is pushed and no secrets are used.
 # A change to shared code (Common, HL7-dotnetcore, SDK or style settings) builds all nine services.
@@ -12,7 +12,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: build-test-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -37,7 +37,7 @@ jobs:
               - 'Services/global.json'
               - 'Services/stylecop.json'
               - 'Services/.editorconfig'
-              - '.github/workflows/ci.yml'
+              - '.github/workflows/build-test.yml'
             ClaimService:
               - 'Services/ClaimService/**'
             ConsentService:
