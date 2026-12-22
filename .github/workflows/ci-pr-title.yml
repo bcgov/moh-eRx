@@ -1,4 +1,4 @@
-name: PR Validate
+name: "CI: Validate PR Title"
 
 # Pull request titles must start with a Jira key and a colon, e.g. "CS-1083: Modernize GitHub Actions".
 # Draft and Dependabot pull requests are skipped. Editing the title re-runs the check.
@@ -11,7 +11,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: pr-validate-${{ github.event.pull_request.number }}
+  group: ci-pr-title-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
