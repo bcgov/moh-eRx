@@ -2,7 +2,7 @@ name: Deploy Services to Silver
 
 # Manual deploy of a chosen branch, tag or commit to a Silver environment.
 # Builds the images once at the resolved commit, tags them sha-<short7> and <environment>,
-# then points each Deployment at the sha tag and waits for the rollout.
+# Moving the <environment> tag triggers each Deployment's image-change trigger; the workflow then waits for the rollout.
 # Gold (vc1) and production (prd) are not handled here.
 # Note: "Use workflow from" selects the version of this workflow file; the "ref" input selects the code that is built.
 
@@ -135,7 +135,6 @@ jobs:
       service: ${{ matrix.service }}
       environment: ${{ inputs.environment }}
       namespace: ${{ needs.plan.outputs.namespace }}
-      tag: ${{ needs.plan.outputs.tag }}
     secrets:
       SILVER_URI: ${{ secrets.SILVER_URI }}
       SILVER_TOKEN: ${{ secrets.SILVER_TOKEN }}
@@ -169,5 +168,5 @@ jobs:
             echo "| Build | $BUILD_RESULT |"
             echo "| Rollout | $ROLLOUT_RESULT |"
             echo
-            echo "Image digests are listed in the build jobs. Roll back with \`oc rollout undo deployment/<service>-$ENVIRONMENT-ppmservice -n $NAMESPACE\`."
+            echo "Image digests are listed in the build jobs. To roll back, run this workflow again with the previous commit as ref."
           } >> "$GITHUB_STEP_SUMMARY"

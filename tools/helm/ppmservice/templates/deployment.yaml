@@ -4,6 +4,9 @@ metadata:
   name: {{ include "ppmservice.fullname" . }}
   labels:
     {{- include "ppmservice.labels" . | nindent 4 }}
+  annotations:
+    # Roll out automatically when the <stream>:<environment> image stream tag in the tools project changes.
+    image.openshift.io/triggers: '[{"from":{"kind":"ImageStreamTag","name":"{{ .Values.image.stream }}:{{ .Values.OpenShift.Environment }}","namespace":"{{ .Values.OpenShift.ImageProject }}"},"fieldPath":"spec.template.spec.containers[?(@.name==\"{{ .Values.image.stream }}\")].image"}]'
 spec:
   replicas: {{ .Values.deploymentSpec.replicas }}
   selector:

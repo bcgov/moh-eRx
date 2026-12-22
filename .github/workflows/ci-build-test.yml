@@ -2,7 +2,7 @@ name: "CI: Build and Test Services"
 
 # Pull requests: builds and checks the services changed by the PR. Nothing is pushed and no secrets are used.
 # Manual run: builds and checks all services, or the one chosen. Nothing is pushed.
-# Push to main: builds the changed services, pushes them to Silver tagged sha-<short7> and dev, and rolls out to dev.
+# Push to main: builds the changed services, pushes them to Silver tagged sha-<short7> and dev; the dev tag triggers the rollout.
 # A change to shared code (Common, HL7-dotnetcore, SDK or style settings) builds all nine services.
 # A change to the CI workflows builds all nine services for a PR but does not redeploy them after merge.
 # Compiler and StyleCop warnings are reported as annotations but do not fail the build.
@@ -50,7 +50,6 @@ jobs:
       services: ${{ steps.services.outputs.list }}
       deploy_services: ${{ steps.services.outputs.deploy_list }}
       shared: ${{ steps.services.outputs.shared }}
-      tag: ${{ steps.services.outputs.tag }}
     steps:
       # paths-filter reads the changed files from the API for PRs but needs a checkout for pushes.
       - name: Checkout source
@@ -131,7 +130,6 @@ jobs:
             echo "list=$list"
             echo "deploy_list=$deploy_list"
             echo "shared=$shared"
-            echo "tag=sha-${GITHUB_SHA:0:7}"
           } >> "$GITHUB_OUTPUT"
           echo "Services to build: $list" >> "$GITHUB_STEP_SUMMARY"
           if [ "$EVENT_NAME" = "push" ]; then
@@ -228,7 +226,6 @@ jobs:
       service: ${{ matrix.service }}
       environment: dev
       namespace: 2f77cb-dev
-      tag: ${{ needs.changes.outputs.tag }}
     secrets:
       SILVER_URI: ${{ secrets.SILVER_URI }}
       SILVER_TOKEN: ${{ secrets.SILVER_TOKEN }}

@@ -1,13 +1,13 @@
-name: Roll out service image
+name: Wait for service rollout
 
-# Reusable workflow: points one service's Deployment at an immutable sha-<short7> image in Silver
-# and waits for the rollout to finish. Called by deploy.yml and ci-build-test.yml (push to main only).
+# Reusable workflow: waits for one service's Deployment in Silver to roll out the image now tagged <environment>.
+# The Deployments carry an image-change trigger (tools/helm/ppmservice/templates/deployment.yaml), so moving the
+# <stream>:<environment> tag in the tools project starts the rollout. This workflow only watches it and needs read access.
+# Called by deploy.yml and ci-build-test.yml (push to main only).
 #
 # Names are derived from the Helm chart (tools/helm/ppmservice) and tools/helm/config/<service>/<env>-values.yaml:
 #   Deployment  <service lowercase>-<env>-ppmservice   (release name <service>-<env> + chart name ppmservice)
 #   Container   <service lowercase>                    (image.stream)
-#   Image       image-registry.openshift-image-registry.svc:5000/<tools namespace>/<service lowercase>:<tag>
-# `helm upgrade` via tools/helm/deploy.sh resets the image to :<env>, which the build also pushes, so both stay consistent.
 
 on:
   workflow_call:
@@ -22,10 +22,6 @@ on:
         type: string
       namespace:
         description: 'Namespace holding the Deployment, e.g. 2f77cb-dev'
-        required: true
-        type: string
-      tag:
-        description: 'Image tag to roll out, e.g. sha-1a2b3c4'
         required: true
         type: string
     secrets:
@@ -47,7 +43,6 @@ jobs:
       SERVICE: ${{ inputs.service }}
       ENVIRONMENT: ${{ inputs.environment }}
       NAMESPACE: ${{ inputs.namespace }}
-      TAG: ${{ inputs.tag }}
       TOOLS_NAMESPACE: ${{ secrets.SILVER_TOOLS_NAMESPACE }}
     steps:
       - name: Validate inputs
@@ -55,7 +50,6 @@ jobs:
           [[ "$SERVICE" =~ ^[A-Za-z]+$ ]] || { echo "Invalid service: $SERVICE"; exit 1; }
           [[ "$ENVIRONMENT" =~ ^(dev|tr1|vs1|vc2)$ ]] || { echo "Invalid environment: $ENVIRONMENT"; exit 1; }
           [[ "$NAMESPACE" =~ ^[a-z0-9-]+$ ]] || { echo "Invalid namespace: $NAMESPACE"; exit 1; }
-          [[ "$TAG" =~ ^sha-[0-9a-f]{7}$ ]] || { echo "Invalid tag: $TAG"; exit 1; }
 
       # Set up the OpenShift CLI tools. They are not guaranteed to be on the runner image.
       - name: Install CLI tools from OpenShift Mirror
@@ -71,15 +65,22 @@ jobs:
           openshift_token: ${{ secrets.SILVER_TOKEN }}
           namespace: ${{ inputs.namespace }}
 
-      - name: Set image and wait for rollout
+      # The trigger swaps the container image for <stream>@<digest>; wait for that, then for the rollout itself.
+      - name: Wait for rollout
         run: |
           name="${SERVICE,,}"
           deployment="$name-$ENVIRONMENT-ppmservice"
-          image="image-registry.openshift-image-registry.svc:5000/$TOOLS_NAMESPACE/$name:$TAG"
-          oc set image "deployment/$deployment" "$name=$image" -n "$NAMESPACE"
+          digest=$(oc get "istag/$name:$ENVIRONMENT" -n "$TOOLS_NAMESPACE" -o jsonpath='{.image.metadata.name}')
+          [[ "$digest" =~ ^sha256: ]] || { echo "No digest found for $TOOLS_NAMESPACE/$name:$ENVIRONMENT"; exit 1; }
+          for _ in $(seq 1 24); do
+            image=$(oc get "deployment/$deployment" -n "$NAMESPACE" -o jsonpath="{.spec.template.spec.containers[?(@.name==\"$name\")].image}")
+            [[ "$image" == *"@$digest" ]] && break
+            sleep 5
+          done
+          [[ "$image" == *"@$digest" ]] || { echo "Deployment did not pick up $digest (image is $image). Is the image trigger set?"; exit 1; }
           oc rollout status "deployment/$deployment" -n "$NAMESPACE" --timeout=5m
           {
             echo "### $SERVICE rolled out"
             echo "- Deployment: \`$NAMESPACE/$deployment\`"
-            echo "- Tag: \`$TAG\`"
+            echo "- Image: \`$digest\`"
           } >> "$GITHUB_STEP_SUMMARY"
