@@ -1,33 +1,67 @@
 name: "CI: Build and Test Services"
 
-# Builds and checks the services changed by a pull request. Nothing is pushed and no secrets are used.
+# Pull requests: builds and checks the services changed by the PR. Nothing is pushed and no secrets are used.
+# Manual run: builds and checks all services, or the one chosen. Nothing is pushed.
+# Push to main: builds the changed services, pushes them to Silver tagged sha-<short7> and dev, and rolls out to dev.
 # A change to shared code (Common, HL7-dotnetcore, SDK or style settings) builds all nine services.
+# A change to the CI workflows builds all nine services for a PR but does not redeploy them after merge.
 # Compiler and StyleCop warnings are reported as annotations but do not fail the build.
 
 on:
   pull_request:
     branches: [main]
+  push:
+    branches: [main]
   workflow_dispatch:
+    inputs:
+      service:
+        description: 'Select services to build'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - ClaimService
+          - ConsentService
+          - LocationService
+          - MedicationService
+          - MedicationDispenseService
+          - MedicationRequestService
+          - MedicationStatementService
+          - PatientService
+          - PractitionerService
 
 permissions: {}
 
+# PR runs cancel superseded runs. Pushes to main share the dev deploy group and queue instead,
+# so a deploy is never cancelled half way and never races a manual deploy to dev.
 concurrency:
-  group: ci-build-test-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.event_name == 'push' && 'deploy-dev' || format('ci-build-test-{0}', github.event.pull_request.number || github.ref) }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   changes:
     name: Detect changed services
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       pull-requests: read
     outputs:
       services: ${{ steps.services.outputs.list }}
+      deploy_services: ${{ steps.services.outputs.deploy_list }}
       shared: ${{ steps.services.outputs.shared }}
+      tag: ${{ steps.services.outputs.tag }}
     steps:
+      # paths-filter reads the changed files from the API for PRs but needs a checkout for pushes.
+      - name: Checkout source
+        if: github.event_name == 'push'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Filter changed paths
         id: filter
-        if: github.event_name == 'pull_request'
+        if: github.event_name != 'workflow_dispatch'
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
           filters: |
@@ -37,7 +71,10 @@ jobs:
               - 'Services/global.json'
               - 'Services/stylecop.json'
               - 'Services/.editorconfig'
+            ci:
               - '.github/workflows/ci-build-test.yml'
+              - '.github/workflows/_build-image.yml'
+              - '.github/workflows/_rollout.yml'
             ClaimService:
               - 'Services/ClaimService/**'
             ConsentService:
@@ -61,24 +98,51 @@ jobs:
         id: services
         env:
           EVENT_NAME: ${{ github.event_name }}
+          SERVICE_INPUT: ${{ inputs.service }}
           CHANGES: ${{ steps.filter.outputs.changes || '[]' }}
         run: |
           all='["ClaimService","ConsentService","LocationService","MedicationService","MedicationDispenseService","MedicationRequestService","MedicationStatementService","PatientService","PractitionerService"]'
-          if [ "$EVENT_NAME" != "pull_request" ] || echo "$CHANGES" | jq -e 'index("shared") != null' > /dev/null; then
-            list="$all"
-            shared=true
+          deploy_list='[]'
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$SERVICE_INPUT" = "all" ]; then
+              list="$all"
+              shared=true
+            else
+              list=$(jq -cn --arg service "$SERVICE_INPUT" '[$service]')
+              shared=false
+            fi
           else
-            list=$(echo "$CHANGES" | jq -c '[.[] | select(. != "shared")]')
-            shared=false
+            only_services=$(echo "$CHANGES" | jq -c '[.[] | select(. != "shared" and . != "ci")]')
+            if echo "$CHANGES" | jq -e 'index("shared") != null' > /dev/null; then
+              list="$all"
+              deploy_list="$all"
+              shared=true
+            elif echo "$CHANGES" | jq -e 'index("ci") != null' > /dev/null; then
+              list="$all"
+              deploy_list="$only_services"
+              shared=true
+            else
+              list="$only_services"
+              deploy_list="$only_services"
+              shared=false
+            fi
           fi
-          echo "list=$list" >> "$GITHUB_OUTPUT"
-          echo "shared=$shared" >> "$GITHUB_OUTPUT"
+          {
+            echo "list=$list"
+            echo "deploy_list=$deploy_list"
+            echo "shared=$shared"
+            echo "tag=sha-${GITHUB_SHA:0:7}"
+          } >> "$GITHUB_OUTPUT"
           echo "Services to build: $list" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$EVENT_NAME" = "push" ]; then
+            echo "Services to deploy to dev: $deploy_list" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
+  # Build check only. After a push to main the publish job builds the images instead.
   build:
     name: Build ${{ matrix.service }}
     needs: changes
-    if: needs.changes.outputs.services != '[]'
+    if: github.event_name != 'push' && needs.changes.outputs.services != '[]'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -125,3 +189,47 @@ jobs:
 
       - name: Run Common unit tests
         run: dotnet test Services/Common/test/unit -c Release
+
+  # Push to main only: the only place this workflow uses secrets. PRs never reach these jobs.
+  publish:
+    name: Publish ${{ matrix.service }}
+    needs: changes
+    if: github.event_name == 'push' && needs.changes.outputs.deploy_services != '[]'
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(needs.changes.outputs.deploy_services) }}
+    uses: ./.github/workflows/_build-image.yml
+    with:
+      service: ${{ matrix.service }}
+      ref: ${{ github.sha }}
+      tags: dev
+    secrets:
+      SILVER_URI: ${{ secrets.SILVER_URI }}
+      SILVER_TOKEN: ${{ secrets.SILVER_TOKEN }}
+      SILVER_IMAGE_REPOSITORY: ${{ secrets.SILVER_IMAGE_REPOSITORY }}
+      SILVER_TOOLS_NAMESPACE: ${{ secrets.SILVER_TOOLS_NAMESPACE }}
+      OPENSHIFT_USER: ${{ secrets.OPENSHIFT_USER }}
+
+  # Namespace for dev matches tools/helm/deploy.sh.
+  rollout:
+    name: Roll out ${{ matrix.service }} to dev
+    needs: [changes, publish]
+    if: github.event_name == 'push' && needs.changes.outputs.deploy_services != '[]'
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(needs.changes.outputs.deploy_services) }}
+    uses: ./.github/workflows/_rollout.yml
+    with:
+      service: ${{ matrix.service }}
+      environment: dev
+      namespace: 2f77cb-dev
+      tag: ${{ needs.changes.outputs.tag }}
+    secrets:
+      SILVER_URI: ${{ secrets.SILVER_URI }}
+      SILVER_TOKEN: ${{ secrets.SILVER_TOKEN }}
+      SILVER_TOOLS_NAMESPACE: ${{ secrets.SILVER_TOOLS_NAMESPACE }}

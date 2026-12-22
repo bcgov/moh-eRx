@@ -1,0 +1,85 @@
+name: Roll out service image
+
+# Reusable workflow: points one service's Deployment at an immutable sha-<short7> image in Silver
+# and waits for the rollout to finish. Called by deploy.yml and ci-build-test.yml (push to main only).
+#
+# Names are derived from the Helm chart (tools/helm/ppmservice) and tools/helm/config/<service>/<env>-values.yaml:
+#   Deployment  <service lowercase>-<env>-ppmservice   (release name <service>-<env> + chart name ppmservice)
+#   Container   <service lowercase>                    (image.stream)
+#   Image       image-registry.openshift-image-registry.svc:5000/<tools namespace>/<service lowercase>:<tag>
+# `helm upgrade` via tools/helm/deploy.sh resets the image to :<env>, which the build also pushes, so both stay consistent.
+
+on:
+  workflow_call:
+    inputs:
+      service:
+        description: 'Service project name, e.g. ClaimService'
+        required: true
+        type: string
+      environment:
+        description: 'Environment code: dev, tr1, vs1 or vc2'
+        required: true
+        type: string
+      namespace:
+        description: 'Namespace holding the Deployment, e.g. 2f77cb-dev'
+        required: true
+        type: string
+      tag:
+        description: 'Image tag to roll out, e.g. sha-1a2b3c4'
+        required: true
+        type: string
+    secrets:
+      SILVER_URI:
+        required: true
+      SILVER_TOKEN:
+        required: true
+      SILVER_TOOLS_NAMESPACE:
+        required: true
+
+permissions: {}
+
+jobs:
+  rollout:
+    name: Roll out ${{ inputs.service }} to ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    env:
+      SERVICE: ${{ inputs.service }}
+      ENVIRONMENT: ${{ inputs.environment }}
+      NAMESPACE: ${{ inputs.namespace }}
+      TAG: ${{ inputs.tag }}
+      TOOLS_NAMESPACE: ${{ secrets.SILVER_TOOLS_NAMESPACE }}
+    steps:
+      - name: Validate inputs
+        run: |
+          [[ "$SERVICE" =~ ^[A-Za-z]+$ ]] || { echo "Invalid service: $SERVICE"; exit 1; }
+          [[ "$ENVIRONMENT" =~ ^(dev|tr1|vs1|vc2)$ ]] || { echo "Invalid environment: $ENVIRONMENT"; exit 1; }
+          [[ "$NAMESPACE" =~ ^[a-z0-9-]+$ ]] || { echo "Invalid namespace: $NAMESPACE"; exit 1; }
+          [[ "$TAG" =~ ^sha-[0-9a-f]{7}$ ]] || { echo "Invalid tag: $TAG"; exit 1; }
+
+      # Set up the OpenShift CLI tools. They are not guaranteed to be on the runner image.
+      - name: Install CLI tools from OpenShift Mirror
+        uses: redhat-actions/openshift-tools-installer@bf1d8fd8fa963cff1d33688473e51f948748991e # v3.3
+        with:
+          source: "mirror"
+          oc: "4"
+
+      - name: OpenShift Silver Login
+        uses: redhat-actions/oc-login@ad12965c3baefb67c5cbfbba663880e007acd965 # v2.0.2
+        with:
+          openshift_server_url: ${{ secrets.SILVER_URI }}
+          openshift_token: ${{ secrets.SILVER_TOKEN }}
+          namespace: ${{ inputs.namespace }}
+
+      - name: Set image and wait for rollout
+        run: |
+          name="${SERVICE,,}"
+          deployment="$name-$ENVIRONMENT-ppmservice"
+          image="image-registry.openshift-image-registry.svc:5000/$TOOLS_NAMESPACE/$name:$TAG"
+          oc set image "deployment/$deployment" "$name=$image" -n "$NAMESPACE"
+          oc rollout status "deployment/$deployment" -n "$NAMESPACE" --timeout=5m
+          {
+            echo "### $SERVICE rolled out"
+            echo "- Deployment: \`$NAMESPACE/$deployment\`"
+            echo "- Tag: \`$TAG\`"
+          } >> "$GITHUB_STEP_SUMMARY"
