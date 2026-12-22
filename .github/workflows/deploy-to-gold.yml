@@ -48,17 +48,17 @@ jobs:
     steps:
       # Set up the OpenShift CLI tools required. Note, these used to be included with earlier runner images but that is no longer guaranteed so they must be installed.
       - name: Install CLI tools from OpenShift Mirror
-        uses: redhat-actions/openshift-tools-installer@v1
+        uses: redhat-actions/openshift-tools-installer@v3
         with:
           source: "mirror"
           kam: "latest"
           oc: "4"
       
       - name: "Checkout source"
-        uses: actions/checkout@v3
+        uses: actions/checkout@v7
 
       - name: Setup .NET Core SDK
-        uses: actions/setup-dotnet@v2.1.0
+        uses: actions/setup-dotnet@v6.1.0
         with:
           dotnet-version: 10.0.x
 
@@ -72,7 +72,7 @@ jobs:
           docker build -f $GITHUB_WORKSPACE/Services/${{ matrix.service }}/src/Dockerfile $RUNNER_TEMP -t $imageName:${{ inputs.environment }}
 
       - name: OpenShift Gold Login
-        uses: redhat-actions/oc-login@v1.3
+        uses: redhat-actions/oc-login@v2.0
         with:
           openshift_server_url: ${{ secrets.GOLD_URI }}
           openshift_token: ${{ secrets.GOLD_TOKEN }}
@@ -85,7 +85,7 @@ jobs:
           docker push $imageName:${{ inputs.environment }}
 
       - name: OpenShift Gold DR Login
-        uses: redhat-actions/oc-login@v1.3
+        uses: redhat-actions/oc-login@v2.0
         with:
           openshift_server_url: ${{ secrets.GOLDDR_URI }}
           openshift_token: ${{ secrets.GOLDDR_TOKEN }}
