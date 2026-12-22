@@ -1,0 +1,34 @@
+name: "CI: Validate PR Title"
+
+# Pull request titles must start with a Jira key and a colon, e.g. "CS-1083: Modernize GitHub Actions".
+# Draft and Dependabot pull requests are skipped. Editing the title re-runs the check.
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, edited, reopened, synchronize, ready_for_review]
+
+permissions: {}
+
+concurrency:
+  group: ci-pr-title-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  title:
+    name: Check PR title
+    if: ${{ !github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]' }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Title starts with a Jira key
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          pattern='^[A-Z][A-Z0-9]+-[0-9]+: '
+          if [[ "$TITLE" =~ $pattern ]]; then
+            echo "PR title OK: $TITLE"
+          else
+            echo "::error title=PR title format::PR title must start with a Jira key and a colon, e.g. 'CS-1083: Modernize GitHub Actions'. Got: '$TITLE'"
+            exit 1
+          fi

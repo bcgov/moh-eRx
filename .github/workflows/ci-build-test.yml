@@ -1,0 +1,127 @@
+name: "CI: Build and Test Services"
+
+# Builds and checks the services changed by a pull request. Nothing is pushed and no secrets are used.
+# A change to shared code (Common, HL7-dotnetcore, SDK or style settings) builds all nine services.
+# Compiler and StyleCop warnings are reported as annotations but do not fail the build.
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ci-build-test-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    name: Detect changed services
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      services: ${{ steps.services.outputs.list }}
+      shared: ${{ steps.services.outputs.shared }}
+    steps:
+      - name: Filter changed paths
+        id: filter
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          filters: |
+            shared:
+              - 'Services/Common/**'
+              - 'Services/HL7-dotnetcore/**'
+              - 'Services/global.json'
+              - 'Services/stylecop.json'
+              - 'Services/.editorconfig'
+              - '.github/workflows/ci-build-test.yml'
+            ClaimService:
+              - 'Services/ClaimService/**'
+            ConsentService:
+              - 'Services/ConsentService/**'
+            LocationService:
+              - 'Services/LocationService/**'
+            MedicationService:
+              - 'Services/MedicationService/**'
+            MedicationDispenseService:
+              - 'Services/MedicationDispenseService/**'
+            MedicationRequestService:
+              - 'Services/MedicationRequestService/**'
+            MedicationStatementService:
+              - 'Services/MedicationStatementService/**'
+            PatientService:
+              - 'Services/PatientService/**'
+            PractitionerService:
+              - 'Services/PractitionerService/**'
+
+      - name: Build service list
+        id: services
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          CHANGES: ${{ steps.filter.outputs.changes || '[]' }}
+        run: |
+          all='["ClaimService","ConsentService","LocationService","MedicationService","MedicationDispenseService","MedicationRequestService","MedicationStatementService","PatientService","PractitionerService"]'
+          if [ "$EVENT_NAME" != "pull_request" ] || echo "$CHANGES" | jq -e 'index("shared") != null' > /dev/null; then
+            list="$all"
+            shared=true
+          else
+            list=$(echo "$CHANGES" | jq -c '[.[] | select(. != "shared")]')
+            shared=false
+          fi
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+          echo "shared=$shared" >> "$GITHUB_OUTPUT"
+          echo "Services to build: $list" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Build ${{ matrix.service }}
+    needs: changes
+    if: needs.changes.outputs.services != '[]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(needs.changes.outputs.services) }}
+    env:
+      SERVICE: ${{ matrix.service }}
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: Services/global.json
+
+      - name: Publish ${{ matrix.service }}
+        run: dotnet publish "Services/$SERVICE/src/$SERVICE.csproj" -c Release -o "$RUNNER_TEMP/out"
+
+      - name: Build container image (not pushed)
+        run: docker build -f "Services/$SERVICE/src/Dockerfile" "$RUNNER_TEMP/out" -t "${SERVICE,,}:ci"
+
+  test:
+    name: Unit tests
+    needs: changes
+    if: needs.changes.outputs.shared == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: Services/global.json
+
+      - name: Run Common unit tests
+        run: dotnet test Services/Common/test/unit -c Release

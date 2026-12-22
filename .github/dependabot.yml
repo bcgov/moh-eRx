@@ -1,0 +1,24 @@
+version: 2
+updates:
+  # Keeps pinned action SHAs (and their version comments) current.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  # NuGet packages for the services, Common, HL7-dotnetcore and the unit tests.
+  # Major versions are ignored: they track .NET major releases and need a framework upgrade first.
+  - package-ecosystem: nuget
+    directories:
+      - /Services/**
+    schedule:
+      interval: weekly
+    groups:
+      nuget-minor-and-patch:
+        update-types: [minor, patch]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
