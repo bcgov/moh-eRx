@@ -12,10 +12,15 @@ on:
           - dev
           - vs1
 
+permissions: {}
+
 jobs:
   scan:
     runs-on: ubuntu-latest
-    permissions: write-all
+    # ZAP opens or updates a GitHub issue with its findings; nothing else needs write access.
+    permissions:
+      contents: read
+      issues: write
     name: Scan the webapplication
 
     strategy:
