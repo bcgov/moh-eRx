@@ -12,7 +12,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: build-test-${{ github.event.pull_request.number || github.ref }}
+  group: ci-build-test-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -37,7 +37,7 @@ jobs:
               - 'Services/global.json'
               - 'Services/stylecop.json'
               - 'Services/.editorconfig'
-              - '.github/workflows/build-test.yml'
+              - '.github/workflows/ci-build-test.yml'
             ClaimService:
               - 'Services/ClaimService/**'
             ConsentService:
