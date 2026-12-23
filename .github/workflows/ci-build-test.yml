@@ -2,7 +2,7 @@ name: "CI: Build and Test Services"
 
 # Pull requests: builds and checks the services changed by the PR. Nothing is pushed and no secrets are used.
 # Manual run: builds and checks all services, or the one chosen. Nothing is pushed.
-# Push to main: builds the changed services, pushes them to Silver tagged sha-<short7> and dev; the dev tag triggers the rollout.
+# Push to main: deploys the changed services to dev by calling deploy.yml (build, push sha-<short7> and dev, wait for rollout).
 # A change to shared code (Common, HL7-dotnetcore, SDK or style settings) builds all nine services.
 # A change to the CI workflows builds all nine services for a PR but does not redeploy them after merge.
 # Compiler and StyleCop warnings are reported as annotations but do not fail the build.
@@ -33,10 +33,11 @@ on:
 
 permissions: {}
 
-# PR runs cancel superseded runs. Pushes to main share the dev deploy group and queue instead,
-# so a deploy is never cancelled half way and never races a manual deploy to dev.
+# PR runs cancel superseded runs. Pushes to main queue instead, so a deploy is never cancelled half way.
+# deploy.yml holds the deploy-dev group itself, so a push never races a manual deploy to dev.
+# Do not use deploy-dev here: the call to deploy.yml would wait on this run.
 concurrency:
-  group: ${{ github.event_name == 'push' && 'deploy-dev' || format('ci-build-test-{0}', github.event.pull_request.number || github.ref) }}
+  group: ci-build-test-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
@@ -72,8 +73,7 @@ jobs:
               - 'Services/.editorconfig'
             ci:
               - '.github/workflows/ci-build-test.yml'
-              - '.github/workflows/_build-image.yml'
-              - '.github/workflows/_rollout.yml'
+              - '.github/workflows/deploy.yml'
             ClaimService:
               - 'Services/ClaimService/**'
             ConsentService:
@@ -136,7 +136,7 @@ jobs:
             echo "Services to deploy to dev: $deploy_list" >> "$GITHUB_STEP_SUMMARY"
           fi
 
-  # Build check only. After a push to main the publish job builds the images instead.
+  # Build check only. After a push to main the deploy job builds the images instead.
   build:
     name: Build ${{ matrix.service }}
     needs: changes
@@ -188,45 +188,21 @@ jobs:
       - name: Run Common unit tests
         run: dotnet test Services/Common/test/unit -c Release
 
-  # Push to main only: the only place this workflow uses secrets. PRs never reach these jobs.
-  publish:
-    name: Publish ${{ matrix.service }}
+  # Push to main only: the only place this workflow uses secrets. PRs never reach this job.
+  deploy:
+    name: Deploy to dev
     needs: changes
     if: github.event_name == 'push' && needs.changes.outputs.deploy_services != '[]'
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        service: ${{ fromJSON(needs.changes.outputs.deploy_services) }}
-    uses: ./.github/workflows/_build-image.yml
+    uses: ./.github/workflows/deploy.yml
     with:
-      service: ${{ matrix.service }}
       ref: ${{ github.sha }}
-      tags: dev
+      environment: dev
+      services: ${{ needs.changes.outputs.deploy_services }}
     secrets:
       SILVER_URI: ${{ secrets.SILVER_URI }}
       SILVER_TOKEN: ${{ secrets.SILVER_TOKEN }}
       SILVER_IMAGE_REPOSITORY: ${{ secrets.SILVER_IMAGE_REPOSITORY }}
       SILVER_TOOLS_NAMESPACE: ${{ secrets.SILVER_TOOLS_NAMESPACE }}
       OPENSHIFT_USER: ${{ secrets.OPENSHIFT_USER }}
-
-  # Namespace for dev matches tools/helm/deploy.sh.
-  rollout:
-    name: Roll out ${{ matrix.service }} to dev
-    needs: [changes, publish]
-    if: github.event_name == 'push' && needs.changes.outputs.deploy_services != '[]'
-    permissions: {}
-    strategy:
-      fail-fast: false
-      matrix:
-        service: ${{ fromJSON(needs.changes.outputs.deploy_services) }}
-    uses: ./.github/workflows/_rollout.yml
-    with:
-      service: ${{ matrix.service }}
-      environment: dev
-      namespace: 2f77cb-dev
-    secrets:
-      SILVER_URI: ${{ secrets.SILVER_URI }}
-      SILVER_TOKEN: ${{ secrets.SILVER_TOKEN }}
-      SILVER_TOOLS_NAMESPACE: ${{ secrets.SILVER_TOOLS_NAMESPACE }}
