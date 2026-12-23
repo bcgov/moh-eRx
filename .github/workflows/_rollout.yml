@@ -1,4 +1,4 @@
-name: Wait for service rollout
+name: "Reusable: Wait for Rollout"
 
 # Reusable workflow: waits for one service's Deployment in Silver to roll out the image now tagged <environment>.
 # The Deployments carry an image-change trigger (tools/helm/ppmservice/templates/deployment.yaml), so moving the
