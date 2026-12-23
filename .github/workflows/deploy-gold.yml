@@ -1,0 +1,239 @@
+name: "CD: Deploy Services to Gold vc1"
+
+# Deploys a commit that is already built in Silver to vc1 (vendor conformance) in Gold and Gold DR.
+# Nothing is rebuilt: the sha-<short7> image from Silver tools is copied to Gold and Gold DR tools, then tagged vc1.
+# Deploy the commit to a Silver environment first (deploy.yml); this workflow fails if sha-<short7> is not in Silver.
+# The deploy job needs manual approval (environment review-required) before anything is written to Gold.
+# Moving the vc1 tag rolls the vc1 Deployments out only once they have the image trigger from
+# tools/helm/ppmservice/templates/deployment.yaml. Until then this workflow only copies and tags images.
+# The Gold service account has no access to d027a8-test, so this workflow cannot watch the rollout.
+# Note: "Use workflow from" must be main; the "ref" input selects the commit that is deployed.
+
+run-name: Deploy ${{ inputs.service }} (${{ inputs.ref }}) to vc1 in Gold
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Branch, tag or commit SHA to deploy (must already be built in Silver)'
+        required: true
+        default: 'main'
+        type: string
+      service:
+        description: 'Select services to deploy'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - ClaimService
+          - ConsentService
+          - LocationService
+          - MedicationService
+          - MedicationDispenseService
+          - MedicationRequestService
+          - MedicationStatementService
+          - PatientService
+          - PractitionerService
+
+permissions: {}
+
+concurrency:
+  group: deploy-vc1
+  cancel-in-progress: false
+
+env:
+  ENV_TAG: vc1
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.plan.outputs.sha }}
+      tag: ${{ steps.plan.outputs.tag }}
+      services: ${{ steps.plan.outputs.services }}
+    steps:
+      - name: Require the workflow from main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "Run this workflow from main (Use workflow from: main). Use the ref input to pick the commit."
+          exit 1
+
+      - name: Resolve ref and build plan
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ inputs.ref }}
+          SERVICE: ${{ inputs.service }}
+        run: |
+          sha=$(gh api "repos/$REPO/commits/$REF" --jq .sha)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "Could not resolve ref: $REF"; exit 1; }
+
+          all='["ClaimService","ConsentService","LocationService","MedicationService","MedicationDispenseService","MedicationRequestService","MedicationStatementService","PatientService","PractitionerService"]'
+          if [ "$SERVICE" = "all" ]; then
+            services="$all"
+          else
+            services=$(jq -cn --arg service "$SERVICE" '[$service]')
+          fi
+          jq -en --argjson all "$all" --argjson services "$services" \
+            '($services | type == "array" and length > 0) and ($services - $all | length == 0)' > /dev/null \
+            || { echo "Invalid services: $services"; exit 1; }
+
+          {
+            echo "sha=$sha"
+            echo "tag=sha-${sha:0:7}"
+            echo "services=$services"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Plan"
+            echo "- Ref: \`$REF\` resolved to \`$sha\`"
+            echo "- Target: \`$ENV_TAG\` in Gold and Gold DR"
+            echo "- Services: \`$services\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Fail before asking for approval if any image has not been built in Silver.
+      - name: Install CLI tools from OpenShift Mirror
+        uses: redhat-actions/openshift-tools-installer@bf1d8fd8fa963cff1d33688473e51f948748991e # v3.3
+        with:
+          source: "mirror"
+          oc: "4"
+
+      - name: OpenShift Silver Login
+        uses: redhat-actions/oc-login@ad12965c3baefb67c5cbfbba663880e007acd965 # v2.0.2
+        with:
+          openshift_server_url: ${{ secrets.SILVER_URI }}
+          openshift_token: ${{ secrets.SILVER_TOKEN }}
+          namespace: ${{ secrets.SILVER_TOOLS_NAMESPACE }}
+
+      - name: Check images exist in Silver
+        env:
+          TOOLS_NAMESPACE: ${{ secrets.SILVER_TOOLS_NAMESPACE }}
+          SHA_TAG: ${{ steps.plan.outputs.tag }}
+          SERVICES: ${{ steps.plan.outputs.services }}
+        run: |
+          missing=0
+          for service in $(echo "$SERVICES" | jq -r '.[]'); do
+            stream="${service,,}"
+            if ! oc get "istag/$stream:$SHA_TAG" -n "$TOOLS_NAMESPACE" > /dev/null 2>&1; then
+              echo "::error::$stream:$SHA_TAG is not in Silver. Deploy this commit to a Silver environment first."
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+  deploy:
+    name: Deploy ${{ matrix.service }}
+    needs: plan
+    runs-on: ubuntu-latest
+    # Manual approval gate. Nothing is written to Gold before a reviewer approves.
+    environment: review-required
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(needs.plan.outputs.services) }}
+    env:
+      SERVICE: ${{ matrix.service }}
+      SHA_TAG: ${{ needs.plan.outputs.tag }}
+      OPENSHIFT_USER: ${{ secrets.OPENSHIFT_USER }}
+      SILVER_REGISTRY: ${{ secrets.SILVER_IMAGE_REPOSITORY }}
+      SILVER_TOOLS_NAMESPACE: ${{ secrets.SILVER_TOOLS_NAMESPACE }}
+      GOLD_REGISTRY: ${{ secrets.GOLD_IMAGE_REPOSITORY }}
+      GOLD_TOOLS_NAMESPACE: ${{ secrets.GOLD_TOOLS_NAMESPACE }}
+      GOLDDR_REGISTRY: ${{ secrets.GOLDDR_IMAGE_REPOSITORY }}
+      GOLDDR_TOOLS_NAMESPACE: ${{ secrets.GOLDDR_TOOLS_NAMESPACE }}
+    steps:
+      - name: Set image stream name
+        run: echo "STREAM=${SERVICE,,}" >> "$GITHUB_ENV"
+
+      - name: Install CLI tools from OpenShift Mirror
+        uses: redhat-actions/openshift-tools-installer@bf1d8fd8fa963cff1d33688473e51f948748991e # v3.3
+        with:
+          source: "mirror"
+          oc: "4"
+
+      - name: OpenShift Silver Login
+        uses: redhat-actions/oc-login@ad12965c3baefb67c5cbfbba663880e007acd965 # v2.0.2
+        with:
+          openshift_server_url: ${{ secrets.SILVER_URI }}
+          openshift_token: ${{ secrets.SILVER_TOKEN }}
+          namespace: ${{ secrets.SILVER_TOOLS_NAMESPACE }}
+
+      - name: Read Silver image
+        run: |
+          digest=$(oc get "istag/$STREAM:$SHA_TAG" -n "$SILVER_TOOLS_NAMESPACE" -o jsonpath='{.image.metadata.name}')
+          [[ "$digest" =~ ^sha256: ]] || { echo "No digest found for $SILVER_TOOLS_NAMESPACE/$STREAM:$SHA_TAG"; exit 1; }
+          echo "DIGEST=$digest" >> "$GITHUB_ENV"
+          oc whoami --show-token | skopeo login -u "$OPENSHIFT_USER" --password-stdin "$SILVER_REGISTRY"
+
+      - name: OpenShift Gold Login
+        uses: redhat-actions/oc-login@ad12965c3baefb67c5cbfbba663880e007acd965 # v2.0.2
+        with:
+          openshift_server_url: ${{ secrets.GOLD_URI }}
+          openshift_token: ${{ secrets.GOLD_TOKEN }}
+          namespace: ${{ secrets.GOLD_TOOLS_NAMESPACE }}
+
+      # --preserve-digests fails the copy rather than change the image, so Gold runs the exact Silver bits.
+      - name: Copy to Gold and tag ${{ env.ENV_TAG }}
+        run: |
+          oc whoami --show-token | skopeo login -u "$OPENSHIFT_USER" --password-stdin "$GOLD_REGISTRY"
+          skopeo copy --preserve-digests \
+            "docker://$SILVER_REGISTRY/$SILVER_TOOLS_NAMESPACE/$STREAM@$DIGEST" \
+            "docker://$GOLD_REGISTRY/$GOLD_TOOLS_NAMESPACE/$STREAM:$SHA_TAG"
+          oc tag "$GOLD_TOOLS_NAMESPACE/$STREAM@$DIGEST" "$GOLD_TOOLS_NAMESPACE/$STREAM:$ENV_TAG"
+          gold_digest=$(oc get "istag/$STREAM:$ENV_TAG" -n "$GOLD_TOOLS_NAMESPACE" -o jsonpath='{.image.metadata.name}')
+          [ "$gold_digest" = "$DIGEST" ] || { echo "Gold $ENV_TAG is $gold_digest, expected $DIGEST"; exit 1; }
+
+      - name: OpenShift Gold DR Login
+        uses: redhat-actions/oc-login@ad12965c3baefb67c5cbfbba663880e007acd965 # v2.0.2
+        with:
+          openshift_server_url: ${{ secrets.GOLDDR_URI }}
+          openshift_token: ${{ secrets.GOLDDR_TOKEN }}
+          namespace: ${{ secrets.GOLDDR_TOOLS_NAMESPACE }}
+
+      - name: Copy to Gold DR and tag ${{ env.ENV_TAG }}
+        run: |
+          oc whoami --show-token | skopeo login -u "$OPENSHIFT_USER" --password-stdin "$GOLDDR_REGISTRY"
+          skopeo copy --preserve-digests \
+            "docker://$SILVER_REGISTRY/$SILVER_TOOLS_NAMESPACE/$STREAM@$DIGEST" \
+            "docker://$GOLDDR_REGISTRY/$GOLDDR_TOOLS_NAMESPACE/$STREAM:$SHA_TAG"
+          oc tag "$GOLDDR_TOOLS_NAMESPACE/$STREAM@$DIGEST" "$GOLDDR_TOOLS_NAMESPACE/$STREAM:$ENV_TAG"
+          dr_digest=$(oc get "istag/$STREAM:$ENV_TAG" -n "$GOLDDR_TOOLS_NAMESPACE" -o jsonpath='{.image.metadata.name}')
+          [ "$dr_digest" = "$DIGEST" ] || { echo "Gold DR $ENV_TAG is $dr_digest, expected $DIGEST"; exit 1; }
+          {
+            echo "### $SERVICE"
+            echo "- Tags: \`$SHA_TAG $ENV_TAG\` in Gold and Gold DR"
+            echo "- Digest: \`$DIGEST\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  summary:
+    name: Summary
+    needs: [plan, deploy]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    env:
+      SHA: ${{ needs.plan.outputs.sha }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      SERVICES: ${{ needs.plan.outputs.services }}
+      DEPLOY_RESULT: ${{ needs.deploy.result }}
+    steps:
+      - name: Write summary
+        run: |
+          {
+            echo "### Deploy summary"
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Commit | \`$SHA\` |"
+            echo "| Image tags | \`$TAG\`, \`$ENV_TAG\` |"
+            echo "| Clusters | Gold, Gold DR (vc1) |"
+            echo "| Services | \`$SERVICES\` |"
+            echo "| Copy and tag | $DEPLOY_RESULT |"
+            echo
+            echo "The vc1 Deployments roll out from their image trigger. This workflow cannot watch that; check the pods in d027a8-test."
+            echo "To roll back, run this workflow again with the previous commit as ref."
+          } >> "$GITHUB_STEP_SUMMARY"
