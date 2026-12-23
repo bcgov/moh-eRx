@@ -1,4 +1,4 @@
-name: "CD: Deploy Services to Gold"
+name: "CD: Deploy Services to Gold vc1"
 
 # Deploys a commit that is already built in Silver to vc1 (vendor conformance) in Gold and Gold DR.
 # Nothing is rebuilt: the sha-<short7> image from Silver tools is copied to Gold and Gold DR tools, then tagged vc1.
