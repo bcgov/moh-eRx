@@ -1,0 +1,172 @@
+name: Deploy Services to Silver
+
+# Manual deploy of a chosen branch, tag or commit to a Silver environment.
+# Builds the images once at the resolved commit, tags them sha-<short7> and <environment>,
+# Moving the <environment> tag triggers each Deployment's image-change trigger; the workflow then waits for the rollout.
+# Gold (vc1) and production (prd) are not handled here.
+# Note: "Use workflow from" selects the version of this workflow file; the "ref" input selects the code that is built.
+
+run-name: Deploy ${{ inputs.service }} (${{ inputs.ref }}) to ${{ inputs.environment }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Branch, tag or commit SHA to build and deploy'
+        required: true
+        default: 'main'
+        type: string
+      environment:
+        description: 'Deploy to'
+        required: true
+        default: 'dev'
+        type: choice
+        options:
+          - dev
+          - tr1
+          - vs1
+          - vc2
+      service:
+        description: 'Select services to deploy'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - ClaimService
+          - ConsentService
+          - LocationService
+          - MedicationService
+          - MedicationDispenseService
+          - MedicationRequestService
+          - MedicationStatementService
+          - PatientService
+          - PractitionerService
+
+permissions: {}
+
+# One deploy per environment at a time; a second run waits instead of cancelling the first.
+concurrency:
+  group: deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.plan.outputs.sha }}
+      tag: ${{ steps.plan.outputs.tag }}
+      namespace: ${{ steps.plan.outputs.namespace }}
+      services: ${{ steps.plan.outputs.services }}
+    steps:
+      - name: Resolve ref and build plan
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ inputs.ref }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          SERVICE: ${{ inputs.service }}
+        run: |
+          sha=$(gh api "repos/$REPO/commits/$REF" --jq .sha)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "Could not resolve ref: $REF"; exit 1; }
+
+          # Namespaces match tools/helm/deploy.sh
+          case "$ENVIRONMENT" in
+            dev) namespace=2f77cb-dev ;;
+            tr1|vs1|vc2) namespace=2f77cb-test ;;
+            *) echo "Unsupported environment: $ENVIRONMENT"; exit 1 ;;
+          esac
+
+          all='["ClaimService","ConsentService","LocationService","MedicationService","MedicationDispenseService","MedicationRequestService","MedicationStatementService","PatientService","PractitionerService"]'
+          if [ "$SERVICE" = "all" ]; then
+            services="$all"
+          else
+            services=$(jq -cn --arg service "$SERVICE" '[$service]')
+          fi
+
+          {
+            echo "sha=$sha"
+            echo "tag=sha-${sha:0:7}"
+            echo "namespace=$namespace"
+            echo "services=$services"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Plan"
+            echo "- Ref: \`$REF\` resolved to \`$sha\`"
+            echo "- Environment: \`$ENVIRONMENT\` (namespace \`$namespace\`)"
+            echo "- Services: \`$services\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Build ${{ matrix.service }}
+    needs: plan
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(needs.plan.outputs.services) }}
+    uses: ./.github/workflows/_build-image.yml
+    with:
+      service: ${{ matrix.service }}
+      ref: ${{ needs.plan.outputs.sha }}
+      tags: ${{ inputs.environment }}
+    secrets:
+      SILVER_URI: ${{ secrets.SILVER_URI }}
+      SILVER_TOKEN: ${{ secrets.SILVER_TOKEN }}
+      SILVER_IMAGE_REPOSITORY: ${{ secrets.SILVER_IMAGE_REPOSITORY }}
+      SILVER_TOOLS_NAMESPACE: ${{ secrets.SILVER_TOOLS_NAMESPACE }}
+      OPENSHIFT_USER: ${{ secrets.OPENSHIFT_USER }}
+
+  rollout:
+    name: Roll out ${{ matrix.service }}
+    needs: [plan, build]
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(needs.plan.outputs.services) }}
+    uses: ./.github/workflows/_rollout.yml
+    with:
+      service: ${{ matrix.service }}
+      environment: ${{ inputs.environment }}
+      namespace: ${{ needs.plan.outputs.namespace }}
+    secrets:
+      SILVER_URI: ${{ secrets.SILVER_URI }}
+      SILVER_TOKEN: ${{ secrets.SILVER_TOKEN }}
+      SILVER_TOOLS_NAMESPACE: ${{ secrets.SILVER_TOOLS_NAMESPACE }}
+
+  summary:
+    name: Summary
+    needs: [plan, build, rollout]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    env:
+      SHA: ${{ needs.plan.outputs.sha }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      NAMESPACE: ${{ needs.plan.outputs.namespace }}
+      ENVIRONMENT: ${{ inputs.environment }}
+      SERVICES: ${{ needs.plan.outputs.services }}
+      BUILD_RESULT: ${{ needs.build.result }}
+      ROLLOUT_RESULT: ${{ needs.rollout.result }}
+    steps:
+      - name: Write summary
+        run: |
+          {
+            echo "### Deploy summary"
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Commit | \`$SHA\` |"
+            echo "| Image tags | \`$TAG\`, \`$ENVIRONMENT\` |"
+            echo "| Environment | \`$ENVIRONMENT\` (\`$NAMESPACE\`) |"
+            echo "| Services | \`$SERVICES\` |"
+            echo "| Build | $BUILD_RESULT |"
+            echo "| Rollout | $ROLLOUT_RESULT |"
+            echo
+            echo "Image digests are listed in the build jobs. To roll back, run this workflow again with the previous commit as ref."
+          } >> "$GITHUB_STEP_SUMMARY"
