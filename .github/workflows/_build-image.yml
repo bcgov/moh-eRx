@@ -1,4 +1,4 @@
-name: Build and push service image
+name: "Reusable: Build and Push Image"
 
 # Reusable workflow: builds one service at an exact commit and pushes it to the Silver image registry
 # as sha-<short7> plus any extra tags. Called by deploy.yml and ci-build-test.yml (push to main only).

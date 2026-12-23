@@ -1,4 +1,4 @@
-name: Deploy Services to Silver
+name: "CD: Deploy Services to Silver"
 
 # Manual deploy of a chosen branch, tag or commit to a Silver environment.
 # Builds the images once at the resolved commit, tags them sha-<short7> and <environment>,
