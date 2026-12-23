@@ -1,0 +1,188 @@
+name: "CD: Promote vc1 to Gold Prod"
+
+# Promotes the image vc1 runs to production (prd) in Gold and Gold DR. Nothing is rebuilt.
+# The promote job needs manual approval (environment review-required) before anything is written.
+# Before moving prd, the current prd image is kept as prd-prev-<date>-r<run number> (rollback point).
+# Moving the prd tag rolls the prd Deployments out only once they have the image trigger from
+# tools/helm/ppmservice/templates/deployment.yaml. Until then this workflow only tags images.
+# The Gold service account has no access to d027a8-prod, so this workflow cannot watch the rollout.
+
+run-name: Promote ${{ inputs.service }} from vc1 to prd in Gold
+
+on:
+  workflow_dispatch:
+    inputs:
+      service:
+        description: 'Select services to promote'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - ClaimService
+          - ConsentService
+          - LocationService
+          - MedicationService
+          - MedicationDispenseService
+          - MedicationRequestService
+          - MedicationStatementService
+          - PatientService
+          - PractitionerService
+
+permissions: {}
+
+concurrency:
+  group: promote-prd
+  cancel-in-progress: false
+
+env:
+  FROM_TAG: vc1
+  TO_TAG: prd
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      services: ${{ steps.plan.outputs.services }}
+    steps:
+      - name: Require the workflow from main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "Run this workflow from main (Use workflow from: main)."
+          exit 1
+
+      - name: Build plan
+        id: plan
+        env:
+          SERVICE: ${{ inputs.service }}
+        run: |
+          all='["ClaimService","ConsentService","LocationService","MedicationService","MedicationDispenseService","MedicationRequestService","MedicationStatementService","PatientService","PractitionerService"]'
+          if [ "$SERVICE" = "all" ]; then
+            services="$all"
+          else
+            services=$(jq -cn --arg service "$SERVICE" '[$service]')
+          fi
+          jq -en --argjson all "$all" --argjson services "$services" \
+            '($services | type == "array" and length > 0) and ($services - $all | length == 0)' > /dev/null \
+            || { echo "Invalid services: $services"; exit 1; }
+          echo "services=$services" >> "$GITHUB_OUTPUT"
+          echo "Services: \`$services\`" >> "$GITHUB_STEP_SUMMARY"
+
+  promote:
+    name: Promote ${{ matrix.service }}
+    needs: plan
+    runs-on: ubuntu-latest
+    # Manual approval gate. Nothing is written to Gold before a reviewer approves.
+    environment: review-required
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(needs.plan.outputs.services) }}
+    env:
+      SERVICE: ${{ matrix.service }}
+      GOLD_TOOLS_NAMESPACE: ${{ secrets.GOLD_TOOLS_NAMESPACE }}
+      GOLDDR_TOOLS_NAMESPACE: ${{ secrets.GOLDDR_TOOLS_NAMESPACE }}
+    steps:
+      - name: Set image stream name and rollback tag
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          {
+            echo "STREAM=${SERVICE,,}"
+            echo "PREV_TAG=$TO_TAG-prev-$(date -u +%Y%m%d)-r$RUN_NUMBER"
+          } >> "$GITHUB_ENV"
+
+      - name: Install CLI tools from OpenShift Mirror
+        uses: redhat-actions/openshift-tools-installer@bf1d8fd8fa963cff1d33688473e51f948748991e # v3.3
+        with:
+          source: "mirror"
+          oc: "4"
+
+      - name: OpenShift Gold DR Login
+        uses: redhat-actions/oc-login@ad12965c3baefb67c5cbfbba663880e007acd965 # v2.0.2
+        with:
+          openshift_server_url: ${{ secrets.GOLDDR_URI }}
+          openshift_token: ${{ secrets.GOLDDR_TOKEN }}
+          namespace: ${{ secrets.GOLDDR_TOOLS_NAMESPACE }}
+
+      - name: Read Gold DR tags
+        run: |
+          echo "DR_FROM=$(oc get "istag/$STREAM:$FROM_TAG" -n "$GOLDDR_TOOLS_NAMESPACE" -o jsonpath='{.image.metadata.name}')" >> "$GITHUB_ENV"
+
+      - name: OpenShift Gold Login
+        uses: redhat-actions/oc-login@ad12965c3baefb67c5cbfbba663880e007acd965 # v2.0.2
+        with:
+          openshift_server_url: ${{ secrets.GOLD_URI }}
+          openshift_token: ${{ secrets.GOLD_TOKEN }}
+          namespace: ${{ secrets.GOLD_TOOLS_NAMESPACE }}
+
+      # Gold and Gold DR must run the same vc1 image before either is promoted.
+      - name: Promote in Gold
+        run: |
+          from=$(oc get "istag/$STREAM:$FROM_TAG" -n "$GOLD_TOOLS_NAMESPACE" -o jsonpath='{.image.metadata.name}')
+          [[ "$from" =~ ^sha256: ]] || { echo "No $FROM_TAG image for $STREAM in Gold"; exit 1; }
+          [ "$from" = "$DR_FROM" ] || { echo "$FROM_TAG differs: Gold $from, Gold DR $DR_FROM. Redeploy vc1 first."; exit 1; }
+          echo "FROM=$from" >> "$GITHUB_ENV"
+          current=$(oc get "istag/$STREAM:$TO_TAG" -n "$GOLD_TOOLS_NAMESPACE" -o jsonpath='{.image.metadata.name}' 2>/dev/null || true)
+          echo "GOLD_PREV=${current:-none}" >> "$GITHUB_ENV"
+          if [ "$current" = "$from" ]; then
+            echo "Gold $TO_TAG already runs $from"
+            exit 0
+          fi
+          if [ -n "$current" ]; then
+            oc tag "$GOLD_TOOLS_NAMESPACE/$STREAM:$TO_TAG" "$GOLD_TOOLS_NAMESPACE/$STREAM:$PREV_TAG"
+          fi
+          # Tag by digest so prd gets the image checked above even if vc1 moves meanwhile.
+          oc tag "$GOLD_TOOLS_NAMESPACE/$STREAM@$from" "$GOLD_TOOLS_NAMESPACE/$STREAM:$TO_TAG"
+
+      - name: OpenShift Gold DR Login
+        uses: redhat-actions/oc-login@ad12965c3baefb67c5cbfbba663880e007acd965 # v2.0.2
+        with:
+          openshift_server_url: ${{ secrets.GOLDDR_URI }}
+          openshift_token: ${{ secrets.GOLDDR_TOKEN }}
+          namespace: ${{ secrets.GOLDDR_TOOLS_NAMESPACE }}
+
+      - name: Promote in Gold DR
+        run: |
+          current=$(oc get "istag/$STREAM:$TO_TAG" -n "$GOLDDR_TOOLS_NAMESPACE" -o jsonpath='{.image.metadata.name}' 2>/dev/null || true)
+          if [ "$current" = "$FROM" ]; then
+            echo "Gold DR $TO_TAG already runs $FROM"
+          else
+            if [ -n "$current" ]; then
+              oc tag "$GOLDDR_TOOLS_NAMESPACE/$STREAM:$TO_TAG" "$GOLDDR_TOOLS_NAMESPACE/$STREAM:$PREV_TAG"
+            fi
+            oc tag "$GOLDDR_TOOLS_NAMESPACE/$STREAM@$FROM" "$GOLDDR_TOOLS_NAMESPACE/$STREAM:$TO_TAG"
+          fi
+          {
+            echo "### $SERVICE"
+            echo "- \`$TO_TAG\` now: \`$FROM\` in Gold and Gold DR"
+            echo "- Previous Gold \`$TO_TAG\`: \`$GOLD_PREV\`, Gold DR: \`${current:-none}\`"
+            echo "- Rollback tag: \`$PREV_TAG\` (roll back with \`oc tag $STREAM:$PREV_TAG $STREAM:$TO_TAG\` in each cluster)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  summary:
+    name: Summary
+    needs: [plan, promote]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    env:
+      SERVICES: ${{ needs.plan.outputs.services }}
+      PROMOTE_RESULT: ${{ needs.promote.result }}
+    steps:
+      - name: Write summary
+        run: |
+          {
+            echo "### Promote summary"
+            echo "| | |"
+            echo "|---|---|"
+            echo "| From | \`$FROM_TAG\` |"
+            echo "| To | \`$TO_TAG\` in Gold and Gold DR |"
+            echo "| Services | \`$SERVICES\` |"
+            echo "| Promote | $PROMOTE_RESULT |"
+            echo
+            echo "The prd Deployments roll out from their image trigger. This workflow cannot watch that; check the pods in d027a8-prod."
+          } >> "$GITHUB_STEP_SUMMARY"
