@@ -64,6 +64,13 @@ jobs:
             echo "SHA_TAG=sha-${REF:0:7}"
           } >> "$GITHUB_ENV"
 
+      # Check out before oc-login: checkout cleans the workspace, which would delete the kubeconfig oc-login writes there.
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
       # Set up the OpenShift CLI tools. They are not guaranteed to be on the runner image.
       - name: Install CLI tools from OpenShift Mirror
         uses: redhat-actions/openshift-tools-installer@bf1d8fd8fa963cff1d33688473e51f948748991e # v3.3
@@ -87,13 +94,6 @@ jobs:
           else
             echo "found=false" >> "$GITHUB_OUTPUT"
           fi
-
-      - name: Checkout source
-        if: steps.existing.outputs.found != 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
 
       - name: Set up .NET SDK
         if: steps.existing.outputs.found != 'true'
