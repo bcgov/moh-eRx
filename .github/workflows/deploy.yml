@@ -173,7 +173,7 @@ jobs:
           oc: "4"
 
       - name: OpenShift Silver Login
-        uses: redhat-actions/oc-login@ad12965c3baefb67c5cbfbba663880e007acd965 # v2.0.2
+        uses: redhat-actions/oc-login@f19c5f4f98c725396a5eeb265b1338333634828a # v2.0
         with:
           openshift_server_url: ${{ secrets.SILVER_URI }}
           openshift_token: ${{ secrets.SILVER_TOKEN }}
@@ -268,7 +268,7 @@ jobs:
           oc: "4"
 
       - name: OpenShift Silver Login
-        uses: redhat-actions/oc-login@ad12965c3baefb67c5cbfbba663880e007acd965 # v2.0.2
+        uses: redhat-actions/oc-login@f19c5f4f98c725396a5eeb265b1338333634828a # v2.0
         with:
           openshift_server_url: ${{ secrets.SILVER_URI }}
           openshift_token: ${{ secrets.SILVER_TOKEN }}
